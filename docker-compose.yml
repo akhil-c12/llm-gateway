@@ -31,6 +31,12 @@ services:
       LLMGW_DATABASE_URL: postgresql+asyncpg://gateway:gateway@postgres:5432/gateway
       LLMGW_REDIS_URL: redis://redis:6379/0
       LLMGW_LOG_JSON: "true"
+      LLMGW_PROVIDERS: '[{"name":"fake","kind":"fake"},{"name":"fake-cheap","kind":"fake","input_cost_per_1k_usd":0.0005,"output_cost_per_1k_usd":0.0015},{"name":"fake-strong","kind":"fake","input_cost_per_1k_usd":0.005,"output_cost_per_1k_usd":0.015}]'
+      LLMGW_ROUTES: '{"fake-model":["fake"]}'
+      LLMGW_SMART_ROUTES: '{"smart-chat":{"cheap":["fake-cheap"],"strong":["fake-strong"],"complexity_threshold":0.5,"fallback_across_tiers":true}}'
+      LLMGW_SEMANTIC_CACHE_ENABLED: "true"
+      LLMGW_SEMANTIC_CACHE_THRESHOLD: "0.85"
+      LLMGW_SEMANTIC_CACHE_GUARD_ENABLED: "true"
     depends_on:
       postgres: {condition: service_healthy}
 

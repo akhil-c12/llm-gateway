@@ -54,6 +54,11 @@ class CircuitBreaker:
         self._state = State.CLOSED
         self._probe_in_flight = False
 
+    def release_probe(self) -> None:
+        """Release an in-flight half-open probe if the call was cancelled before completing."""
+        if self._state is State.HALF_OPEN:
+            self._probe_in_flight = False
+
     def record_failure(self) -> None:
         if self.state is State.HALF_OPEN:
             self._trip()

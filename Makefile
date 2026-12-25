@@ -6,7 +6,7 @@ TEST_DATABASE_URL ?= postgresql+asyncpg://gateway:gateway@localhost:5432/gateway
 
 .DEFAULT_GOAL := help
 .PHONY: help install lint fmt typecheck test test-integration run migrate key \
-        compose-up compose-down docker-build helm-lint kind-up deploy-local kind-down
+        compose-up compose-down docker-build helm-lint kind-up deploy-local kind-down loadtest sweep
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -66,3 +66,9 @@ deploy-local: docker-build ## Build, load into kind and install with Postgres/Re
 
 kind-down: ## Delete the kind cluster
 	kind delete cluster --name $(CLUSTER)
+
+loadtest: ## Run async load test against running gateway (pass BASE_URL, API_KEY, MODEL)
+	uv run python scripts/loadtest.py
+
+sweep: ## Measure semantic cache hit rate vs hard-negative false positives
+	uv run python scripts/semantic_sweep.py

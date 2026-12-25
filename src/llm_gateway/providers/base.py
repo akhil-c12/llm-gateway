@@ -24,6 +24,10 @@ class ProviderError(Exception):
 class ProviderResult:
     response: ChatResponse
     provider: str
+    tier: str = "direct"
+    reason: str = "static"
+    complexity_score: float | None = None
+    fallbacks: int = 0
 
 
 class Provider(Protocol):
