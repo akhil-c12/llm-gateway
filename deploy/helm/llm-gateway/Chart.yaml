@@ -1,0 +1,6 @@
+apiVersion: v2
+name: llm-gateway
+description: OpenAI-compatible LLM gateway with Redis rate limiting/caching and Postgres usage accounting
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

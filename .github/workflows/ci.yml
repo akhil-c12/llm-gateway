@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  lint:
+    name: Lint and type-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: astral-sh/setup-uv@6b9c6063abd6010835644d4c2e1bef4cf5cd0fca # v6.0.1
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: gateway
+          POSTGRES_DB: gateway_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gateway" --health-interval 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s --health-retries 20
+    env:
+      TEST_REDIS_URL: redis://localhost:6379/15
+      TEST_DATABASE_URL: postgresql+asyncpg://gateway:gateway@localhost:5432/gateway_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: astral-sh/setup-uv@6b9c6063abd6010835644d4c2e1bef4cf5cd0fca # v6.0.1
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Unit + integration tests
+        run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=90
+
+  compose:
+    name: Docker build + compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build image and start stack
+        run: docker compose up --build -d --wait
+      - name: Image runs as non-root and is small
+        run: |
+          docker compose exec -T gateway id -u | grep -qx 10001
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep gateway
+      - name: Create key and smoke test
+        run: |
+          KEY=$(docker compose exec -T gateway llm-gateway create-key smoke --burst 3 | awk -F': ' '/shown once/{print $2}')
+          scripts/smoke.sh http://localhost:8080 "$KEY"
+      - name: Graceful shutdown
+        run: |
+          docker compose stop -t 30 gateway
+          docker compose logs gateway | tail -5
+          docker compose logs gateway | grep -q '"shutdown_complete"'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+
+  helm:
+    name: Helm lint + kubeconform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.3
+      - name: Install kubeconform
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin kubeconform
+      - name: Lint
+        run: helm lint deploy/helm/llm-gateway --strict -f deploy/kind/values.yaml
+      - name: Validate rendered manifests (defaults + ingress + kind values)
+        run: |
+          for args in "-f deploy/kind/values.yaml" \
+                      "-f deploy/kind/values.yaml --set ingress.enabled=true --set autoscaling.enabled=true" \
+                      "--set secrets.existingSecret=gw-secrets"; do
+            echo "::group::helm template $args"
+            helm template gw deploy/helm/llm-gateway $args \
+              | kubeconform -strict -summary -kubernetes-version 1.31.0
+            echo "::endgroup::"
+          done
+
+  kind:
+    name: Deploy to kind + smoke test
+    needs: [helm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.3
+      - uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+        with:
+          cluster_name: llm-gateway
+      - name: Build image and load it into kind
+        run: |
+          docker build -t llm-gateway:dev .
+          kind load docker-image llm-gateway:dev --name llm-gateway
+      - name: Start Postgres and Redis
+        run: |
+          kubectl apply -f deploy/kind/dependencies.yaml
+          kubectl wait --for=condition=available deploy/postgres deploy/redis --timeout=180s
+      - name: helm install (runs the migration hook)
+        run: |
+          helm upgrade --install gw deploy/helm/llm-gateway -f deploy/kind/values.yaml --wait --timeout 5m
+          kubectl get pods -o wide
+      - name: Smoke test through the Service
+        run: |
+          kubectl port-forward svc/gw-llm-gateway 8080:80 >/tmp/pf.log 2>&1 &
+          sleep 3
+          KEY=$(kubectl exec deploy/gw-llm-gateway -- llm-gateway create-key smoke --burst 3 | awk -F': ' '/shown once/{print $2}')
+          scripts/smoke.sh http://localhost:8080 "$KEY"
+      - name: Rolling upgrade with zero unavailable pods
+        run: |
+          helm upgrade gw deploy/helm/llm-gateway -f deploy/kind/values.yaml --set config.logLevel=DEBUG --wait --timeout 5m
+          kubectl rollout status deploy/gw-llm-gateway
+          curl -fsS http://localhost:8080/readyz
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get all,jobs,events -A | tail -60
+          kubectl logs -l app.kubernetes.io/name=llm-gateway --all-containers --tail=100 || true
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            detect --source /repo --redact --verbose --exit-code 1

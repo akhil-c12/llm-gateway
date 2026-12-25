@@ -1,0 +1,8 @@
+llm-gateway {{ .Chart.AppVersion }} is installed.
+
+Port-forward and check readiness:
+  kubectl port-forward svc/{{ include "llm-gateway.fullname" . }} 8080:{{ .Values.service.port }}
+  curl localhost:8080/readyz
+
+Create an API key:
+  kubectl exec deploy/{{ include "llm-gateway.fullname" . }} -- llm-gateway create-key my-app

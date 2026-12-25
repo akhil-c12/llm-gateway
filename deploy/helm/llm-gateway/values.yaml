@@ -1,0 +1,106 @@
+# -- Number of replicas when autoscaling is disabled.
+replicaCount: 2
+
+image:
+  repository: llm-gateway
+  # -- Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Non-secret settings, rendered into a ConfigMap as LLMGW_* environment variables.
+config:
+  env: prod
+  logLevel: INFO
+  logJson: true
+  cacheEnabled: true
+  cacheTtlS: 3600
+  defaultRateLimitRpm: 60
+  defaultBurst: 10
+  breakerFailureThreshold: 5
+  breakerResetTimeoutS: 30
+  redisMaxConnections: 50
+  # -- model name -> ordered provider chain (first is primary).
+  routes:
+    fake-model: [fake]
+  # -- Provider list WITHOUT api keys; keys go in secrets.providerApiKeys.
+  providers:
+    - name: fake
+      kind: fake
+
+# -- Secret values. For real deployments set existingSecret and manage it with
+# your secret manager (External Secrets, Sealed Secrets, Vault...); the inline
+# values below are for local clusters only.
+secrets:
+  existingSecret: ""
+  databaseUrl: ""
+  redisUrl: ""
+  # -- provider name -> API key, merged into the provider list at render time.
+  providerApiKeys: {}
+
+migrations:
+  # -- Run `alembic upgrade head` as a pre-install/pre-upgrade hook Job.
+  enabled: true
+  backoffLimit: 3
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: llm-gateway.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# -- Seconds to keep serving after SIGTERM while endpoints are removed from the Service.
+preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 30
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: /metrics
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

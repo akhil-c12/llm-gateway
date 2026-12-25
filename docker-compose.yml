@@ -1,0 +1,53 @@
+# Local stack: gateway + Postgres + Redis. `docker compose up --build`
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway  # local development only
+      POSTGRES_DB: gateway
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway"]
+      interval: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/compose/initdb.sql:/docker-entrypoint-initdb.d/initdb.sql:ro  # creates gateway_test
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    entrypoint: ["alembic", "upgrade", "head"]
+    command: []
+    environment: &env
+      LLMGW_DATABASE_URL: postgresql+asyncpg://gateway:gateway@postgres:5432/gateway
+      LLMGW_REDIS_URL: redis://redis:6379/0
+      LLMGW_LOG_JSON: "true"
+      LLMGW_PROVIDERS: '[{"name":"fake","kind":"fake"},{"name":"fake-cheap","kind":"fake","input_cost_per_1k_usd":0.0005,"output_cost_per_1k_usd":0.0015},{"name":"fake-strong","kind":"fake","input_cost_per_1k_usd":0.005,"output_cost_per_1k_usd":0.015}]'
+      LLMGW_ROUTES: '{"fake-model":["fake"]}'
+      LLMGW_SMART_ROUTES: '{"smart-chat":{"cheap":["fake-cheap"],"strong":["fake-strong"],"complexity_threshold":0.5,"fallback_across_tiers":true}}'
+      LLMGW_SEMANTIC_CACHE_ENABLED: "true"
+      LLMGW_SEMANTIC_CACHE_THRESHOLD: "0.85"
+      LLMGW_SEMANTIC_CACHE_GUARD_ENABLED: "true"
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  gateway:
+    build: .
+    environment: *env
+    ports: ["8080:8080"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    stop_grace_period: 30s
+
+volumes:
+  pgdata:

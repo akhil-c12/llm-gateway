@@ -1,0 +1,14 @@
+# Values for a throwaway kind cluster (see `make deploy-local`).
+image:
+  repository: llm-gateway
+  tag: dev
+  pullPolicy: Never
+replicaCount: 2
+autoscaling:
+  enabled: false
+secrets:
+  databaseUrl: postgresql+asyncpg://gateway:gateway@postgres:5432/gateway
+  redisUrl: redis://redis:6379/0
+config:
+  defaultBurst: 3
+  defaultRateLimitRpm: 6
